@@ -1,0 +1,9 @@
+# Bahnrouten-Export
+
+Web-App: Start- und Zielbahnhof wählen, reale Zugverbindung aussuchen und den gefahrenen Streckenverlauf als **GPX**, **KML** oder **GeoJSON** exportieren (z. B. für den Import in [uMap](https://umap.openstreetmap.fr)).
+
+- Fahrplan / reale Verbindungen: [Transitous](https://transitous.org) (MOTIS-API, offene Fahrplandaten)
+- Gleisgenaue Linie: [BRouter](https://brouter.de) mit dem Profil `rail`, geroutet über alle Zwischenhalte
+- Karte: Leaflet, OpenStreetMap, OpenRailwayMap
+
+Die App ist eine einzige statische Datei (`index.html`) und läuft über GitHub Pages.

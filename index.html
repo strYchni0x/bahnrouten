@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bahnrouten-Export (GPX / KML)</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --c:#b3123e; --bg:#f6f6f4; --line:#ddd; --muted:#666; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color:#222; background:var(--bg); }
+  .app { display:grid; grid-template-columns: 420px 1fr; height:100vh; }
+  aside { overflow-y:auto; padding:16px; background:#fff; border-right:1px solid var(--line); }
+  #map { height:100%; }
+  h1 { font-size:19px; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:13px; margin:0 0 14px; }
+  label { display:block; font-size:13px; font-weight:600; margin:10px 0 3px; }
+  input, select { width:100%; padding:7px 9px; font:inherit; border:1px solid #bbb; border-radius:6px; background:#fff; }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+  .sug { position:relative; }
+  .sug ul { position:absolute; z-index:1000; left:0; right:0; top:100%; margin:2px 0 0; padding:0; list-style:none; background:#fff; border:1px solid #bbb; border-radius:6px; max-height:260px; overflow-y:auto; box-shadow:0 4px 14px rgba(0,0,0,.12); }
+  .sug li { padding:6px 9px; cursor:pointer; } .sug li small { color:var(--muted); }
+  .sug li:hover, .sug li.act { background:#f1e6ea; }
+  .vias .via { display:flex; gap:6px; margin-top:6px; } .vias .via .sug { flex:1; }
+  .chk { display:flex; align-items:center; gap:6px; font-weight:400; margin-top:8px; } .chk input { width:auto; }
+  button { font:inherit; padding:8px 12px; border-radius:6px; border:1px solid var(--c); background:var(--c); color:#fff; cursor:pointer; }
+  button.sec { background:#fff; color:var(--c); }
+  button.small { padding:4px 8px; font-size:13px; }
+  button:disabled { opacity:.5; cursor:default; }
+  .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
+  .status { margin-top:12px; font-size:13px; color:var(--muted); min-height:1.2em; white-space:pre-line; }
+  .status.err { color:#b00020; }
+  .itin { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-top:8px; cursor:pointer; }
+  .itin.sel { border-color:var(--c); box-shadow:0 0 0 2px #f1c6d2; }
+  .itin .head { display:flex; justify-content:space-between; font-weight:600; }
+  .leg { font-size:13px; margin-top:4px; display:flex; gap:6px; align-items:flex-start; }
+  .leg input { width:auto; margin-top:3px; }
+  .badge { display:inline-block; padding:0 6px; border-radius:4px; color:#fff; font-size:12px; font-weight:600; background:#555; }
+  .muted { color:var(--muted); }
+  h2 { font-size:15px; margin:18px 0 4px; border-top:1px solid var(--line); padding-top:12px; }
+  details { margin-top:16px; font-size:13px; color:#444; } summary { cursor:pointer; font-weight:600; }
+  @media (max-width: 800px) { .app { grid-template-columns:1fr; grid-template-rows:auto 55vh; height:auto; } aside { border-right:0; } }
+</style>
+</head>
+<body>
+<div class="app">
+<aside>
+  <h1>Bahnrouten-Export</h1>
+  <p class="sub">Gefahrene Bahnstrecke wählen → gleisgenaue Linie als GPX, KML oder GeoJSON (z.&nbsp;B. für uMap).</p>
+
+  <label for="from">Startbahnhof</label>
+  <div class="sug"><input id="from" autocomplete="off" placeholder="z. B. Bremen Hbf"></div>
+  <div class="vias" id="vias"></div>
+  <button class="sec small" id="addVia" type="button" style="margin-top:6px">+ Zwischenbahnhof</button>
+
+  <label for="to">Zielbahnhof</label>
+  <div class="sug"><input id="to" autocomplete="off" placeholder="z. B. Osnabrück Hbf"></div>
+
+  <div class="row">
+    <div><label for="date">Datum</label><input id="date" type="date"></div>
+    <div><label for="time">Abfahrt ab</label><input id="time" type="time"></div>
+  </div>
+
+  <label for="geom">Linienverlauf aus</label>
+  <select id="geom">
+    <option value="brouter">BRouter Rail – gleisgenau über alle Zwischenhalte (empfohlen)</option>
+    <option value="transitous">Fahrplan-Geometrie von Transitous</option>
+  </select>
+
+  <label class="chk"><input type="checkbox" id="direct"> nur Direktverbindungen (ohne Umstieg)</label>
+  <label class="chk"><input type="checkbox" id="stops" checked> Bahnhöfe als Punkte mit exportieren</label>
+
+  <div class="btns">
+    <button id="search" type="button">Verbindungen suchen</button>
+    <button id="manual" class="sec" type="button" title="Ohne Fahrplan: BRouter routet über Start, Zwischenbahnhöfe und Ziel">Nur über Gleise routen</button>
+  </div>
+  <div class="status" id="status"></div>
+
+  <div id="results"></div>
+
+  <div id="exportBox" hidden>
+    <h2>Export</h2>
+    <div class="muted" id="summary"></div>
+    <label for="fname">Dateiname</label>
+    <input id="fname">
+    <div class="btns">
+      <button id="gpx" type="button">GPX</button>
+      <button id="kml" type="button">KML</button>
+      <button id="geojson" type="button" class="sec">GeoJSON</button>
+    </div>
+  </div>
+
+  <details>
+    <summary>Wie funktioniert das?</summary>
+    <p><b>Fahrplan:</b> Die echten Zugverbindungen (welcher Zug, welche Zwischenhalte) kommen von <a href="https://transitous.org" target="_blank" rel="noopener">Transitous</a> (MOTIS, offene Fahrplandaten inkl. DB). Eine eigene DB-API ist nicht nötig – die frühere freie DB-Schnittstelle (db.transport.rest) ist ohnehin abgeschaltet.</p>
+    <p><b>Linie:</b> <a href="https://brouter.de" target="_blank" rel="noopener">BRouter</a> mit dem Profil <code>rail</code> routet auf den OpenStreetMap-Gleisen von Halt zu Halt. Weil jeder Zwischenhalt als Wegpunkt dient, folgt die Linie der real befahrenen Strecke – nicht der kürzesten.</p>
+    <p><b>Vergangene Fahrten:</b> Der Fahrplan reicht nur ungefähr über die aktuelle Fahrplanperiode. Für ältere Fahrten einfach einen ähnlichen Wochentag im aktuellen Fahrplan wählen – oder mit „Nur über Gleise routen“ und Zwischenbahnhöfen den Weg selbst festlegen.</p>
+    <p><b>uMap:</b> Ebene öffnen → „Daten importieren“ → Datei wählen (GPX, KML oder GeoJSON).</p>
+  </details>
+</aside>
+<div id="map"></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+'use strict';
+const MOTIS = 'https://api.transitous.org';
+const BROUTER = 'https://brouter.de/brouter';
+const RAIL_MODES = 'RAIL,HIGHSPEED_RAIL,LONG_DISTANCE,NIGHT_RAIL,REGIONAL_FAST_RAIL,REGIONAL_RAIL,SUBURBAN';
+const COLORS = ['#b3123e', '#1f5fa8', '#2a8a3e', '#c26a00', '#6b3fa0', '#0a8a8a'];
+
+const $ = id => document.getElementById(id);
+const state = { from: null, to: null, vias: [], itineraries: [], selected: null, tracks: [] };
+
+/* ---------- Karte ---------- */
+const map = L.map('map').setView([51.2, 10.4], 6);
+const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '&copy; OpenStreetMap-Mitwirkende' }).addTo(map);
+const orm = L.tileLayer('https://{s}.tiles.openrailwaymap.org/standard/{z}/{x}/{y}.png', {
+  maxZoom: 19, subdomains: 'abc', opacity: .7, attribution: 'OpenRailwayMap' });
+L.control.layers({ 'OpenStreetMap': osm }, { 'OpenRailwayMap (Gleise)': orm }).addTo(map);
+const drawn = L.featureGroup().addTo(map);
+
+/* ---------- Hilfsfunktionen ---------- */
+function setStatus(msg, err = false) { const s = $('status'); s.textContent = msg; s.className = 'status' + (err ? ' err' : ''); }
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const hm = iso => new Date(iso).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+const dur = s => { const m = Math.round(s / 60); return (m >= 60 ? Math.floor(m / 60) + ' h ' : '') + (m % 60) + ' min'; };
+const slug = s => String(s).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss')
+  .replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${new URL(url).host}: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+
+function decodePolyline(str, precision = 5) {
+  const f = Math.pow(10, precision), pts = [];
+  let i = 0, lat = 0, lng = 0;
+  while (i < str.length) {
+    for (const k of [0, 1]) {
+      let b, shift = 0, res = 0;
+      do { b = str.charCodeAt(i++) - 63; res |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+      const d = (res & 1) ? ~(res >> 1) : (res >> 1);
+      if (k === 0) lat += d; else lng += d;
+    }
+    pts.push([lat / f, lng / f]);
+  }
+  return pts;
+}
+
+function lengthKm(pts) {
+  let d = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const [a, b] = [pts[i - 1], pts[i]], R = 6371, r = Math.PI / 180;
+    const dl = (b[0] - a[0]) * r, dn = (b[1] - a[1]) * r;
+    const h = Math.sin(dl / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dn / 2) ** 2;
+    d += 2 * R * Math.asin(Math.sqrt(h));
+  }
+  return d;
+}
+
+/* ---------- Bahnhofssuche ---------- */
+function attachSuggest(input, onPick) {
+  const box = input.parentElement;
+  let list = null, timer = null, items = [], act = -1, seq = 0;
+  const close = () => { list?.remove(); list = null; act = -1; };
+  const pick = it => { input.value = it.name; close(); onPick(it); };
+  input.addEventListener('input', () => {
+    onPick(null);
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 3) { close(); return; }
+    timer = setTimeout(async () => {
+      const my = ++seq;
+      try {
+        const res = await getJSON(`${MOTIS}/api/v1/geocode?text=${encodeURIComponent(q)}&type=STOP&language=de`);
+        if (my !== seq) return;
+        items = res.slice(0, 10);
+        close();
+        if (!items.length) return;
+        list = document.createElement('ul');
+        items.forEach((it, idx) => {
+          const li = document.createElement('li');
+          const area = (it.areas || []).find(a => a.matched === false && a.default)?.name || (it.areas || [])[0]?.name || '';
+          li.innerHTML = `${esc(it.name)} <small>${esc(area)}</small>`;
+          li.addEventListener('mousedown', e => { e.preventDefault(); pick(items[idx]); });
+          list.appendChild(li);
+        });
+        box.appendChild(list);
+      } catch (e) { setStatus('Bahnhofssuche fehlgeschlagen: ' + e.message, true); }
+    }, 300);
+  });
+  input.addEventListener('keydown', e => {
+    if (!list) return;
+    const lis = [...list.children];
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      act = (act + (e.key === 'ArrowDown' ? 1 : -1) + lis.length) % lis.length;
+      lis.forEach((li, i) => li.classList.toggle('act', i === act));
+    } else if (e.key === 'Enter' && act >= 0) { e.preventDefault(); pick(items[act]); }
+    else if (e.key === 'Escape') close();
+  });
+  input.addEventListener('blur', () => setTimeout(close, 150));
+}
+attachSuggest($('from'), it => state.from = it);
+attachSuggest($('to'), it => state.to = it);
+
+$('addVia').onclick = () => {
+  const idx = state.vias.length;
+  state.vias.push(null);
+  const div = document.createElement('div');
+  div.className = 'via';
+  div.innerHTML = `<div class="sug"><input autocomplete="off" placeholder="Zwischenbahnhof"></div><button class="sec small" type="button" title="entfernen">✕</button>`;
+  $('vias').appendChild(div);
+  attachSuggest(div.querySelector('input'), it => state.vias[idx] = it);
+  div.querySelector('button').onclick = () => { state.vias[idx] = undefined; div.remove(); };
+  div.querySelector('input').focus();
+};
+const activeVias = () => state.vias.filter(v => v !== undefined);
+
+const now = new Date();
+$('date').value = now.toLocaleDateString('sv-SE');
+$('time').value = now.toTimeString().slice(0, 5);
+
+/* ---------- Verbindungssuche (Transitous / MOTIS) ---------- */
+$('search').onclick = async () => {
+  if (!state.from || !state.to) return setStatus('Bitte Start und Ziel aus der Vorschlagsliste wählen.', true);
+  const vias = activeVias();
+  if (vias.some(v => !v)) return setStatus('Bitte jeden Zwischenbahnhof aus der Vorschlagsliste wählen (oder entfernen).', true);
+  const time = new Date(`${$('date').value}T${$('time').value || '00:00'}`).toISOString();
+  const p = new URLSearchParams({
+    fromPlace: state.from.id, toPlace: state.to.id, time,
+    transitModes: RAIL_MODES, detailedTransfers: 'false', numItineraries: '6'
+  });
+  if (vias.length) p.set('via', vias.map(v => v.id).join(','));
+  if ($('direct').checked) p.set('maxTransfers', '0');
+  setStatus('Suche Verbindungen …');
+  $('results').innerHTML = ''; $('exportBox').hidden = true; drawn.clearLayers();
+  try {
+    let res;
+    try { res = await getJSON(`${MOTIS}/api/v5/plan?${p}`); }
+    catch (e) { if (!/HTTP 404/.test(e.message)) throw e; res = await getJSON(`${MOTIS}/api/v1/plan?${p}`); }
+    state.itineraries = (res.itineraries || []).filter(it => it.legs.some(isRide));
+    if (!state.itineraries.length) {
+      return setStatus('Keine Bahnverbindung gefunden. Anderes Datum (im aktuellen Fahrplan) probieren oder „Nur über Gleise routen“ nutzen.', true);
+    }
+    setStatus(`${state.itineraries.length} Verbindungen – eine auswählen. Abschnitte lassen sich per Häkchen abwählen.`);
+    renderItineraries();
+  } catch (e) { setStatus('Fehler bei der Verbindungssuche: ' + e.message, true); }
+};
+
+const isRide = leg => !['WALK', 'BIKE', 'CAR', 'RENTAL', 'FLEX', 'ODM'].includes(leg.mode);
+const legName = leg => leg.displayName || leg.routeShortName || leg.tripShortName || leg.mode;
+
+function renderItineraries() {
+  const box = $('results');
+  box.innerHTML = '<h2>Verbindungen</h2>';
+  state.itineraries.forEach((it, i) => {
+    const rides = it.legs.filter(isRide);
+    const div = document.createElement('div');
+    div.className = 'itin';
+    div.innerHTML = `<div class="head"><span>${hm(it.startTime)} → ${hm(it.endTime)}</span><span class="muted">${dur(it.duration)} · ${rides.length - 1} Umst.</span></div>` +
+      rides.map((l, j) => `<label class="leg"><input type="checkbox" data-leg="${j}" checked>
+        <span><span class="badge" style="background:${COLORS[j % COLORS.length]}">${esc(legName(l))}</span>
+        ${esc(l.from.name)} ${hm(l.startTime)} → ${esc(l.to.name)} ${hm(l.endTime)}
+        <span class="muted">(${(l.intermediateStops || []).length} Zwischenhalte)</span></span></label>`).join('');
+    div.onclick = e => { if (e.target.tagName !== 'INPUT') select(i, div); };
+    div.querySelectorAll('input').forEach(cb => cb.onchange = () => { if (state.selected?.idx === i) select(i, div); });
+    box.appendChild(div);
+  });
+}
+
+async function select(i, div) {
+  document.querySelectorAll('.itin').forEach(d => d.classList.toggle('sel', d === div));
+  const rides = state.itineraries[i].legs.filter(isRide);
+  const legs = rides.filter((_, j) => div.querySelector(`input[data-leg="${j}"]`).checked);
+  state.selected = { idx: i };
+  if (!legs.length) return setStatus('Kein Abschnitt ausgewählt.', true);
+  await buildTracks(legs.map(l => ({
+    name: legName(l), color: COLORS[rides.indexOf(l) % COLORS.length],
+    from: l.from.name, to: l.to.name, start: l.startTime, end: l.endTime,
+    stops: [l.from, ...(l.intermediateStops || []), l.to].map(s => ({
+      name: s.name, lat: s.lat, lon: s.lon, time: s.departure || s.arrival || null })),
+    fallback: l.legGeometry?.points ? decodePolyline(l.legGeometry.points, l.legGeometry.precision || 7) : null
+  })));
+}
+
+/* ---------- Manuell: nur BRouter über Start/Vias/Ziel ---------- */
+$('manual').onclick = async () => {
+  const pts = [state.from, ...activeVias(), state.to];
+  if (pts.some(p => !p)) return setStatus('Bitte Start, Ziel (und ggf. Zwischenbahnhöfe) aus der Vorschlagsliste wählen.', true);
+  $('results').innerHTML = '';
+  $('geom').value = 'brouter';
+  await buildTracks([{
+    name: `${state.from.name} – ${state.to.name}`, color: COLORS[0], from: state.from.name, to: state.to.name,
+    stops: pts.map(p => ({ name: p.name, lat: p.lat, lon: p.lon, time: null })), fallback: null
+  }]);
+};
+
+/* ---------- Geometrie ---------- */
+async function brouterLine(stops) {
+  // Zwischenhalte als Wegpunkte; lange Fahrten in Stücke teilen (BRouter-Wegpunktlimit / Laufzeit).
+  const CHUNK = 25, line = [];
+  for (let s = 0; s < stops.length - 1; s += CHUNK - 1) {
+    const part = stops.slice(s, s + CHUNK);
+    const lonlats = part.map(p => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join('|');
+    const gj = await getJSON(`${BROUTER}?lonlats=${lonlats}&profile=rail&alternativeidx=0&format=geojson`);
+    const coords = gj.features[0].geometry.coordinates.map(c => [c[1], c[0]]);
+    line.push(...(line.length ? coords.slice(1) : coords));
+  }
+  return line;
+}
+
+async function buildTracks(legs) {
+  drawn.clearLayers(); $('exportBox').hidden = true;
+  const useBR = $('geom').value === 'brouter';
+  const warn = [];
+  state.tracks = [];
+  for (let k = 0; k < legs.length; k++) {
+    const leg = legs[k];
+    setStatus(`Berechne Linienverlauf ${k + 1}/${legs.length}: ${leg.name} …`);
+    let pts = null, src = '';
+    if (useBR) {
+      try { pts = await brouterLine(leg.stops); src = 'BRouter'; }
+      catch (e) { warn.push(`${leg.name}: BRouter-Fehler (${e.message}) – Fahrplan-Geometrie verwendet.`); }
+      if (pts && leg.fallback) {
+        const a = lengthKm(pts), b = lengthKm(leg.fallback);
+        if (a > b * 1.35 + 5) warn.push(`${leg.name}: BRouter-Linie (${a.toFixed(0)} km) deutlich länger als Fahrplan-Geometrie (${b.toFixed(0)} km) – bitte auf der Karte prüfen.`);
+      }
+    }
+    if (!pts) { pts = leg.fallback || leg.stops.map(s => [s.lat, s.lon]); src = leg.fallback ? 'Transitous' : 'Luftlinie'; }
+    state.tracks.push({ ...leg, pts, src, km: lengthKm(pts) });
+  }
+  draw();
+  const total = state.tracks.reduce((a, t) => a + t.km, 0);
+  $('summary').innerHTML = state.tracks.map(t => `${esc(t.name)}: ${t.km.toFixed(1)} km <span class="muted">(${t.src})</span>`).join('<br>') +
+    `<br><b>Gesamt: ${total.toFixed(1)} km</b>`;
+  const first = state.tracks[0], last = state.tracks[state.tracks.length - 1];
+  const day = first.start ? first.start.slice(0, 10) : $('date').value;
+  $('fname').value = `${day}_${slug(first.from)}_${slug(last.to)}`;
+  $('exportBox').hidden = false;
+  setStatus(warn.length ? warn.join('\n') : 'Fertig – Linie prüfen und exportieren.', warn.length > 0);
+}
+
+function draw() {
+  drawn.clearLayers();
+  state.tracks.forEach((t, i) => {
+    const color = t.color;
+    L.polyline(t.pts, { color, weight: 5, opacity: .85 }).bindTooltip(`${t.name} · ${t.km.toFixed(1)} km`).addTo(drawn);
+    t.stops.forEach((s, j) => {
+      const end = j === 0 || j === t.stops.length - 1;
+      L.circleMarker([s.lat, s.lon], { radius: end ? 6 : 3.5, color, weight: 2, fillColor: '#fff', fillOpacity: 1 })
+        .bindTooltip(s.name + (s.time ? ' · ' + hm(s.time) : '')).addTo(drawn);
+    });
+  });
+  map.fitBounds(drawn.getBounds(), { padding: [30, 30] });
+}
+
+/* ---------- Export ---------- */
+const x = s => esc(s);
+function stopPoints() {
+  if (!$('stops').checked) return [];
+  const seen = new Set(), out = [];
+  state.tracks.forEach(t => t.stops.forEach(s => {
+    const key = s.name + '|' + s.lat.toFixed(4);
+    if (!seen.has(key)) { seen.add(key); out.push(s); }
+  }));
+  return out;
+}
+
+function toGPX() {
+  const wpts = stopPoints().map(s => `  <wpt lat="${s.lat}" lon="${s.lon}"><name>${x(s.name)}</name>${s.time ? `<time>${new Date(s.time).toISOString()}</time>` : ''}<type>Bahnhof</type></wpt>`).join('\n');
+  const trks = state.tracks.map(t => `  <trk>
+    <name>${x(t.name)}: ${x(t.from)} – ${x(t.to)}</name>
+    <desc>${t.start ? x(hm(t.start) + ' – ' + hm(t.end) + ', ') : ''}${t.km.toFixed(1)} km</desc>
+    <type>Bahn</type>
+    <trkseg>
+${t.pts.map(p => `      <trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}"/>`).join('\n')}
+    </trkseg>
+  </trk>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Bahnrouten-Export" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata><name>${x($('fname').value)}</name></metadata>
+${wpts}
+${trks}
+</gpx>
+`;
+}
+
+function toKML() {
+  const kmlColor = hex => 'ff' + hex.slice(5, 7) + hex.slice(3, 5) + hex.slice(1, 3); // aabbggrr
+  const lines = state.tracks.map((t, i) => `    <Placemark>
+      <name>${x(t.name)}: ${x(t.from)} – ${x(t.to)}</name>
+      <description>${t.start ? x(hm(t.start) + ' – ' + hm(t.end) + ', ') : ''}${t.km.toFixed(1)} km</description>
+      <Style><LineStyle><color>${kmlColor(t.color)}</color><width>4</width></LineStyle></Style>
+      <LineString><tessellate>1</tessellate><coordinates>
+${t.pts.map(p => `${p[1].toFixed(6)},${p[0].toFixed(6)}`).join(' ')}
+      </coordinates></LineString>
+    </Placemark>`).join('\n');
+  const pts = stopPoints().map(s => `    <Placemark><name>${x(s.name)}</name>${s.time ? `<description>${x(hm(s.time))}</description>` : ''}<Point><coordinates>${s.lon},${s.lat}</coordinates></Point></Placemark>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>${x($('fname').value)}</name>
+${lines}
+${pts}
+  </Document>
+</kml>
+`;
+}
+
+function toGeoJSON() {
+  const features = state.tracks.map((t, i) => ({
+    type: 'Feature',
+    properties: { name: `${t.name}: ${t.from} – ${t.to}`, km: +t.km.toFixed(1), start: t.start || null, end: t.end || null,
+      _umap_options: { color: t.color, weight: 4 } },
+    geometry: { type: 'LineString', coordinates: t.pts.map(p => [+p[1].toFixed(6), +p[0].toFixed(6)]) }
+  }));
+  stopPoints().forEach(s => features.push({ type: 'Feature', properties: { name: s.name, time: s.time },
+    geometry: { type: 'Point', coordinates: [s.lon, s.lat] } }));
+  return JSON.stringify({ type: 'FeatureCollection', features }, null, 1);
+}
+
+function download(text, ext, mime) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: mime }));
+  a.download = ($('fname').value || 'bahnroute') + '.' + ext;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+$('gpx').onclick = () => download(toGPX(), 'gpx', 'application/gpx+xml');
+$('kml').onclick = () => download(toKML(), 'kml', 'application/vnd.google-earth.kml+xml');
+$('geojson').onclick = () => download(toGeoJSON(), 'geojson', 'application/geo+json');
+</script>
+</body>
+</html>
