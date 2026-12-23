@@ -35,6 +35,9 @@
   .itin .head { display:flex; justify-content:space-between; font-weight:600; }
   .leg { font-size:13px; margin-top:4px; display:flex; gap:6px; align-items:flex-start; }
   .leg input { width:auto; margin-top:3px; }
+  .plat { display:none; margin:2px 0 4px 22px; font-size:12px; color:var(--muted); align-items:center; gap:4px; flex-wrap:wrap; }
+  .itin.sel .plat { display:flex; }
+  .plat input { width:44px; padding:2px 4px; font-size:12px; }
   .badge { display:inline-block; padding:0 6px; border-radius:4px; color:#fff; font-size:12px; font-weight:600; background:#555; }
   .muted { color:var(--muted); }
   h2 { font-size:15px; margin:18px 0 4px; border-top:1px solid var(--line); padding-top:12px; }
@@ -73,6 +76,7 @@
 
   <label class="chk"><input type="checkbox" id="direct"> nur Direktverbindungen (ohne Umstieg)</label>
   <label class="chk"><input type="checkbox" id="stops" checked> Bahnhöfe als Punkte mit exportieren</label>
+  <label class="chk" title="Sucht das Gleis mit der Fahrplan-Gleisnummer in OpenStreetMap und legt den Wegpunkt genau darauf"><input type="checkbox" id="platforms" checked> gleisgenaue Halte (Gleisnummer aus dem Fahrplan)</label>
 
   <div class="btns">
     <button id="search" type="button">Verbindungen suchen</button>
@@ -117,6 +121,7 @@
     <summary>Wie funktioniert das?</summary>
     <p><b>Fahrplan:</b> Die echten Zugverbindungen (welcher Zug, welche Zwischenhalte) kommen von <a href="https://transitous.org" target="_blank" rel="noopener">Transitous</a> (MOTIS, offene Fahrplandaten inkl. DB). Eine eigene DB-API ist nicht nötig – die frühere freie DB-Schnittstelle (db.transport.rest) ist ohnehin abgeschaltet.</p>
     <p><b>Linie:</b> <a href="https://brouter.de" target="_blank" rel="noopener">BRouter</a> mit dem Profil <code>rail</code> routet auf den OpenStreetMap-Gleisen von Halt zu Halt. Weil jeder Zwischenhalt als Wegpunkt dient, folgt die Linie der real befahrenen Strecke – nicht der kürzesten.</p>
+    <p><b>Gleise:</b> Die Gleisnummer aus dem Fahrplan wird in OpenStreetMap (Overpass-API, Tag <code>railway:track_ref</code> bzw. Haltepunkt mit <code>local_ref</code>) gesucht und der Wegpunkt genau auf dieses Gleis gelegt. Bei der ausgewählten Verbindung lassen sich Abfahrts- und Ankunftsgleis jedes Abschnitts ändern.</p>
     <p><b>Vergangene Fahrten:</b> Der Fahrplan reicht nur ungefähr über die aktuelle Fahrplanperiode. Für ältere Fahrten einfach einen ähnlichen Wochentag im aktuellen Fahrplan wählen – oder mit „Nur über Gleise routen“ und Zwischenbahnhöfen den Weg selbst festlegen.</p>
     <p><b>uMap:</b> Ebene öffnen → „Daten importieren“ → Datei wählen (GPX, KML oder GeoJSON).</p>
   </details>
@@ -129,11 +134,12 @@
 'use strict';
 const MOTIS = 'https://api.transitous.org';
 const BROUTER = 'https://brouter.de/brouter';
+const OVERPASS = 'https://overpass-api.de/api/interpreter';
 const RAIL_MODES = 'RAIL,HIGHSPEED_RAIL,LONG_DISTANCE,NIGHT_RAIL,REGIONAL_FAST_RAIL,REGIONAL_RAIL,SUBURBAN';
 const COLORS = ['#b3123e', '#1f5fa8', '#2a8a3e', '#c26a00', '#6b3fa0', '#0a8a8a'];
 
 const $ = id => document.getElementById(id);
-const state = { from: null, to: null, vias: [], itineraries: [], selected: null, tracks: [] };
+const state = { from: null, to: null, vias: [], itineraries: [], selected: null, tracks: [], platformEdit: {} };
 
 /* ---------- Karte ---------- */
 const map = L.map('map').setView([51.2, 10.4], 6);
@@ -262,7 +268,7 @@ $('search').onclick = async () => {
   cancelRun();
   setStatus('Suche Verbindungen …');
   $('results').innerHTML = ''; $('exportBox').hidden = true; drawn.clearLayers();
-  state.selected = null;
+  state.selected = null; state.platformEdit = {};
   try {
     let res;
     try { res = await getJSON(`${MOTIS}/api/v5/plan?${p}`); }
@@ -287,20 +293,29 @@ function renderItineraries() {
     const div = document.createElement('div');
     div.className = 'itin';
     // Nichts vorausgewählt: Häkchen sind aus und gesperrt, bis die Verbindung angeklickt wird.
+    const gl = t => t ? ` <span class="muted">Gl.&nbsp;${esc(t)}</span>` : '';
     div.innerHTML = `<div class="head"><span>${hm(it.startTime)} → ${hm(it.endTime)}</span><span class="muted">${dur(it.duration)} · ${rides.length - 1} Umst.</span></div>` +
       rides.map((l, j) => `<label class="leg"><input type="checkbox" data-leg="${j}" disabled>
         <span><span class="badge" style="background:${COLORS[j % COLORS.length]}">${esc(legName(l))}</span>
-        ${esc(l.from.name)} ${hm(l.startTime)} → ${esc(l.to.name)} ${hm(l.endTime)}
-        <span class="muted">(${(l.intermediateStops || []).length} Zwischenhalte)</span></span></label>`).join('');
+        ${esc(l.from.name)} ${hm(l.startTime)}${gl(platformOf(l.from))} → ${esc(l.to.name)} ${hm(l.endTime)}${gl(platformOf(l.to))}
+        <span class="muted">(${(l.intermediateStops || []).length} Zwischenhalte)</span></span></label>
+        <div class="plat">Gleis ab <input data-plat="${j}-from" value="${esc(platformOf(l.from))}" placeholder="?">
+          an <input data-plat="${j}-to" value="${esc(platformOf(l.to))}" placeholder="?">
+          <span>– bei Bedarf ändern</span></div>`).join('');
     div.addEventListener('click', e => {
       if (state.selected === i) return;            // aktive Verbindung: Klicks gehören den Häkchen
       e.preventDefault();                          // verhindert, dass der Label-Klick ein Häkchen umschaltet
       activate(i, div);
     });
-    div.querySelectorAll('input').forEach(cb => cb.addEventListener('change', () => {
+    div.querySelectorAll('input[type=checkbox]').forEach(cb => cb.addEventListener('change', () => {
       if (state.selected !== i) return;
       clearTimeout(state.legTimer);                // mehrere Klicks kurz hintereinander = eine Berechnung
       state.legTimer = setTimeout(() => computeSelected(), 600);
+    }));
+    div.querySelectorAll('input[data-plat]').forEach(inp => inp.addEventListener('change', () => {
+      if (state.selected !== i) return;
+      state.platformEdit[`${i}-${inp.dataset.plat}`] = inp.value.trim();
+      computeSelected();
     }));
     box.appendChild(div);
   });
@@ -312,7 +327,7 @@ function activate(i, div) {
   document.querySelectorAll('.itin').forEach(d => {
     const on = d === div;
     d.classList.toggle('sel', on);
-    d.querySelectorAll('input').forEach(cb => { cb.disabled = !on; cb.checked = on; });
+    d.querySelectorAll('input[type=checkbox]').forEach(cb => { cb.disabled = !on; cb.checked = on; });
   });
   computeSelected();
 }
@@ -327,14 +342,20 @@ function computeSelected() {
     cancelRun(); drawn.clearLayers(); $('exportBox').hidden = true;
     return setStatus('Kein Abschnitt ausgewählt.', true);
   }
-  buildTracks(legs.map(l => ({
-    name: legName(l), color: COLORS[rides.indexOf(l) % COLORS.length],
+  buildTracks(legs.map(l => {
+    const j = rides.indexOf(l), all = [l.from, ...(l.intermediateStops || []), l.to];
+    const edit = (key, s) => state.platformEdit[`${i}-${j}-${key}`] ?? platformOf(s);
+    return {
+    name: legName(l), color: COLORS[j % COLORS.length],
     from: l.from.name, to: l.to.name, start: l.startTime, end: l.endTime,
-    stops: [l.from, ...(l.intermediateStops || []), l.to].map(s => ({
-      name: s.name, lat: s.lat, lon: s.lon, time: s.departure || s.arrival || null })),
+    stops: all.map((s, k) => ({
+      name: s.name, lat: s.lat, lon: s.lon, time: s.departure || s.arrival || null,
+      platform: k === 0 ? edit('from', s) : k === all.length - 1 ? edit('to', s) : platformOf(s) })),
     fallback: l.legGeometry?.points ? decodePolyline(l.legGeometry.points, l.legGeometry.precision || 7) : null
-  })));
+  }; }));
 }
+
+const platformOf = s => (s && (s.track || s.scheduledTrack)) || '';
 
 /* ---------- Manuell: nur BRouter über Start/Vias/Ziel ---------- */
 $('manual').onclick = async () => {
@@ -365,7 +386,7 @@ function sleep(ms, signal) {
 // Eine BRouter-Anfrage mit Wiederholung: brouter.de bricht bei Überlast die älteste
 // laufende Anfrage ab ("operation killed by thread-priority-watchdog") – dann kurz warten und erneut versuchen.
 async function brouterRequest(part, label, signal) {
-  const lonlats = part.map(p => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join('|');
+  const lonlats = part.map(p => p.snap || p).map(p => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join('|');
   if (brCache.has(lonlats)) return brCache.get(lonlats);
   const url = `${BROUTER}?lonlats=${lonlats}&profile=rail&alternativeidx=0&format=geojson`;
   const waits = [2000, 5000, 10000, 20000];
@@ -400,6 +421,66 @@ async function brouterLine(stops, label, signal) {
   return line;
 }
 
+/* ---------- Gleisgenaue Halte über OpenStreetMap (Overpass) ---------- */
+// Gleisnummer auf den Kern reduzieren: "5", "5a", "5 D-F" -> "5"; "Gl. 12" -> "12"
+const platformKey = v => { const m = String(v || '').match(/\d+/); return m ? m[0] : String(v || '').trim().toLowerCase(); };
+const ovCache = new Map();
+const R_PLAT = 600;   // Suchradius um die Bahnhofskoordinate in Metern
+
+function distM(a, b) { return lengthKm([a, b]) * 1000; }
+function nearestOnLine(p, line) {
+  // Punkt auf einer Linie, der p am nächsten liegt (lokal eben gerechnet)
+  const kx = Math.cos(p[0] * Math.PI / 180);
+  let best = null, bd = Infinity;
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1], b = line[i];
+    const ax = a[1] * kx, ay = a[0], bx = b[1] * kx, by = b[0], px = p[1] * kx, py = p[0];
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    const t = l2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+    const q = [ay + t * dy, (ax + t * dx) / kx], d = distM(p, q);
+    if (d < bd) { bd = d; best = q; }
+  }
+  return best;
+}
+
+async function snapPlatforms(stops, signal) {
+  const want = stops.filter(s => s.platform);
+  if (!want.length) return [];
+  const around = s => `(around:${R_PLAT},${s.lat.toFixed(6)},${s.lon.toFixed(6)})`;
+  const q = '[out:json][timeout:25];(' + want.map(s =>
+    `node${around(s)}[railway~"^(stop|halt)$"];node${around(s)}[public_transport=stop_position][train=yes];` +
+    `way${around(s)}[railway~"^(rail|light_rail)$"]["railway:track_ref"];`).join('') + ');out tags geom;';
+  let els = ovCache.get(q);
+  if (!els) {
+    const r = await fetch(OVERPASS, { method: 'POST', body: 'data=' + encodeURIComponent(q), signal,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+    if (!r.ok) throw new Error(`Overpass HTTP ${r.status}`);
+    els = (await r.json()).elements || [];
+    ovCache.set(q, els);
+  }
+  const missing = [];
+  for (const s of want) {
+    const key = platformKey(s.platform), here = [s.lat, s.lon];
+    let best = null, bd = Infinity;
+    for (const e of els) {
+      const t = e.tags || {};
+      if (e.type === 'node') {
+        const refs = [t['railway:track_ref'], t.local_ref, /^\d{1,3}[a-z]?$/i.test(t.ref || '') ? t.ref : null].filter(Boolean);
+        if (!refs.some(v => v.split(';').some(r => platformKey(r) === key))) continue;
+        const p = [e.lat, e.lon], d = distM(here, p);
+        if (d < R_PLAT && d - 50 < bd) { bd = d - 50; best = p; }   // Haltepunkte auf dem Gleis bevorzugen
+      } else if (e.type === 'way' && e.geometry) {
+        if (!String(t['railway:track_ref']).split(';').some(r => platformKey(r) === key)) continue;
+        const p = nearestOnLine(here, e.geometry.map(g => [g.lat, g.lon])), d = p ? distM(here, p) : Infinity;
+        if (d < R_PLAT && d < bd) { bd = d; best = p; }
+      }
+    }
+    if (best) s.snap = { lat: best[0], lon: best[1] };
+    else missing.push(`${s.name} Gl. ${s.platform}`);
+  }
+  return missing;
+}
+
 async function buildTracks(legs) {
   cancelRun();
   const me = run = { ctrl: new AbortController() };
@@ -410,6 +491,16 @@ async function buildTracks(legs) {
   for (let k = 0; k < legs.length; k++) {
     const leg = legs[k];
     let pts = null, src = '';
+    if (useBR && $('platforms').checked) {
+      try {
+        setStatus(`Abschnitt ${k + 1}/${legs.length} ${leg.name}: suche Gleise in OpenStreetMap …`);
+        const missing = await snapPlatforms(leg.stops, signal);
+        if (missing.length) warn.push(`${leg.name}: Gleis nicht in OpenStreetMap gefunden – ${missing.join(', ')} (Bahnhofsmitte verwendet).`);
+      } catch (e) {
+        if (signal.aborted || e.name === 'AbortError') return;
+        warn.push(`${leg.name}: Gleissuche fehlgeschlagen (${e.message}) – Bahnhofsmitte verwendet.`);
+      }
+    }
     if (useBR) {
       try { pts = await brouterLine(leg.stops, `Abschnitt ${k + 1}/${legs.length} ${leg.name}`, signal); src = 'BRouter'; }
       catch (e) { if (e instanceof Cancelled) return; warn.push(`${leg.name}: BRouter nicht erreichbar (${e.message.trim()}) – stattdessen Fahrplan-Geometrie verwendet.`); }
@@ -442,8 +533,8 @@ function draw(tracks = state.tracks) {
     L.polyline(t.pts, { color, weight: 5, opacity: .85 }).bindTooltip(`${t.name} · ${t.km.toFixed(1)} km`).addTo(drawn);
     t.stops.forEach((s, j) => {
       const end = j === 0 || j === t.stops.length - 1;
-      L.circleMarker([s.lat, s.lon], { radius: end ? 6 : 3.5, color, weight: 2, fillColor: '#fff', fillOpacity: 1 })
-        .bindTooltip(s.name + (s.time ? ' · ' + hm(s.time) : '')).addTo(drawn);
+      L.circleMarker(s.snap ? [s.snap.lat, s.snap.lon] : [s.lat, s.lon], { radius: end ? 6 : 3.5, color, weight: 2, fillColor: '#fff', fillOpacity: 1 })
+        .bindTooltip(s.name + (s.time ? ' · ' + hm(s.time) : '') + (s.platform ? ' · Gl. ' + s.platform : '')).addTo(drawn);
     });
   });
   map.fitBounds(drawn.getBounds(), { padding: [30, 30] });
