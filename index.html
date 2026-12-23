@@ -129,8 +129,8 @@ const dur = s => { const m = Math.round(s / 60); return (m >= 60 ? Math.floor(m 
 const slug = s => String(s).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss')
   .replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
-async function getJSON(url) {
-  const r = await fetch(url);
+async function getJSON(url, signal) {
+  const r = await fetch(url, { signal });
   if (!r.ok) throw new Error(`${new URL(url).host}: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
   return r.json();
 }
@@ -236,8 +236,10 @@ $('search').onclick = async () => {
   });
   if (vias.length) p.set('via', vias.map(v => v.id).join(','));
   if ($('direct').checked) p.set('maxTransfers', '0');
+  cancelRun();
   setStatus('Suche Verbindungen …');
   $('results').innerHTML = ''; $('exportBox').hidden = true; drawn.clearLayers();
+  state.selected = null;
   try {
     let res;
     try { res = await getJSON(`${MOTIS}/api/v5/plan?${p}`); }
@@ -246,7 +248,7 @@ $('search').onclick = async () => {
     if (!state.itineraries.length) {
       return setStatus('Keine Bahnverbindung gefunden. Anderes Datum (im aktuellen Fahrplan) probieren oder „Nur über Gleise routen“ nutzen.', true);
     }
-    setStatus(`${state.itineraries.length} Verbindungen – eine auswählen. Abschnitte lassen sich per Häkchen abwählen.`);
+    setStatus(`${state.itineraries.length} Verbindungen gefunden – bitte eine anklicken. Danach lassen sich einzelne Abschnitte abwählen.`);
     renderItineraries();
   } catch (e) { setStatus('Fehler bei der Verbindungssuche: ' + e.message, true); }
 };
@@ -261,24 +263,48 @@ function renderItineraries() {
     const rides = it.legs.filter(isRide);
     const div = document.createElement('div');
     div.className = 'itin';
+    // Nichts vorausgewählt: Häkchen sind aus und gesperrt, bis die Verbindung angeklickt wird.
     div.innerHTML = `<div class="head"><span>${hm(it.startTime)} → ${hm(it.endTime)}</span><span class="muted">${dur(it.duration)} · ${rides.length - 1} Umst.</span></div>` +
-      rides.map((l, j) => `<label class="leg"><input type="checkbox" data-leg="${j}" checked>
+      rides.map((l, j) => `<label class="leg"><input type="checkbox" data-leg="${j}" disabled>
         <span><span class="badge" style="background:${COLORS[j % COLORS.length]}">${esc(legName(l))}</span>
         ${esc(l.from.name)} ${hm(l.startTime)} → ${esc(l.to.name)} ${hm(l.endTime)}
         <span class="muted">(${(l.intermediateStops || []).length} Zwischenhalte)</span></span></label>`).join('');
-    div.onclick = e => { if (e.target.tagName !== 'INPUT') select(i, div); };
-    div.querySelectorAll('input').forEach(cb => cb.onchange = () => { if (state.selected?.idx === i) select(i, div); });
+    div.addEventListener('click', e => {
+      if (state.selected === i) return;            // aktive Verbindung: Klicks gehören den Häkchen
+      e.preventDefault();                          // verhindert, dass der Label-Klick ein Häkchen umschaltet
+      activate(i, div);
+    });
+    div.querySelectorAll('input').forEach(cb => cb.addEventListener('change', () => {
+      if (state.selected !== i) return;
+      clearTimeout(state.legTimer);                // mehrere Klicks kurz hintereinander = eine Berechnung
+      state.legTimer = setTimeout(() => computeSelected(), 600);
+    }));
     box.appendChild(div);
   });
 }
 
-async function select(i, div) {
-  document.querySelectorAll('.itin').forEach(d => d.classList.toggle('sel', d === div));
+function activate(i, div) {
+  clearTimeout(state.legTimer);
+  state.selected = i;
+  document.querySelectorAll('.itin').forEach(d => {
+    const on = d === div;
+    d.classList.toggle('sel', on);
+    d.querySelectorAll('input').forEach(cb => { cb.disabled = !on; cb.checked = on; });
+  });
+  computeSelected();
+}
+
+function computeSelected() {
+  const i = state.selected;
+  if (i === null || i === undefined) return;
+  const div = document.querySelectorAll('.itin')[i];
   const rides = state.itineraries[i].legs.filter(isRide);
   const legs = rides.filter((_, j) => div.querySelector(`input[data-leg="${j}"]`).checked);
-  state.selected = { idx: i };
-  if (!legs.length) return setStatus('Kein Abschnitt ausgewählt.', true);
-  await buildTracks(legs.map(l => ({
+  if (!legs.length) {
+    cancelRun(); drawn.clearLayers(); $('exportBox').hidden = true;
+    return setStatus('Kein Abschnitt ausgewählt.', true);
+  }
+  buildTracks(legs.map(l => ({
     name: legName(l), color: COLORS[rides.indexOf(l) % COLORS.length],
     from: l.from.name, to: l.to.name, start: l.startTime, end: l.endTime,
     stops: [l.from, ...(l.intermediateStops || []), l.to].map(s => ({
@@ -291,7 +317,7 @@ async function select(i, div) {
 $('manual').onclick = async () => {
   const pts = [state.from, ...activeVias(), state.to];
   if (pts.some(p => !p)) return setStatus('Bitte Start, Ziel (und ggf. Zwischenbahnhöfe) aus der Vorschlagsliste wählen.', true);
-  $('results').innerHTML = '';
+  $('results').innerHTML = ''; state.selected = null;
   $('geom').value = 'brouter';
   await buildTracks([{
     name: `${state.from.name} – ${state.to.name}`, color: COLORS[0], from: state.from.name, to: state.to.name,
@@ -300,28 +326,44 @@ $('manual').onclick = async () => {
 };
 
 /* ---------- Geometrie ---------- */
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Laufende Berechnung: wird abgebrochen, sobald eine neue startet (andere Verbindung, Häkchen, neue Suche).
+let run = null;
+function cancelRun() { if (run) { run.ctrl.abort(); run = null; } }
+class Cancelled extends Error {}
+const brCache = new Map();   // bereits berechnete Teilstücke nicht erneut anfragen
+
+function sleep(ms, signal) {
+  return new Promise((res, rej) => {
+    const t = setTimeout(res, ms);
+    signal.addEventListener('abort', () => { clearTimeout(t); rej(new Cancelled()); }, { once: true });
+  });
+}
 
 // Eine BRouter-Anfrage mit Wiederholung: brouter.de bricht bei Überlast die älteste
 // laufende Anfrage ab ("operation killed by thread-priority-watchdog") – dann kurz warten und erneut versuchen.
-async function brouterRequest(part, label) {
+async function brouterRequest(part, label, signal) {
   const lonlats = part.map(p => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join('|');
+  if (brCache.has(lonlats)) return brCache.get(lonlats);
   const url = `${BROUTER}?lonlats=${lonlats}&profile=rail&alternativeidx=0&format=geojson`;
   const waits = [2000, 5000, 10000, 20000];
   for (let attempt = 0; ; attempt++) {
+    if (signal.aborted) throw new Cancelled();
     try {
-      const gj = await getJSON(url);
-      return gj.features[0].geometry.coordinates.map(c => [c[1], c[0]]);
+      const gj = await getJSON(url, signal);
+      const coords = gj.features[0].geometry.coordinates.map(c => [c[1], c[0]]);
+      brCache.set(lonlats, coords);
+      return coords;
     } catch (e) {
+      if (signal.aborted || e.name === 'AbortError') throw new Cancelled();
       const transient = /killed|HTTP 5\d\d|HTTP 429|Failed to fetch|NetworkError|timeout/i.test(e.message);
       if (!transient || attempt >= waits.length) throw e;
       setStatus(`${label}: BRouter ausgelastet, neuer Versuch in ${waits[attempt] / 1000} s (${attempt + 1}/${waits.length}) …`);
-      await sleep(waits[attempt]);
+      await sleep(waits[attempt], signal);
     }
   }
 }
 
-async function brouterLine(stops, label) {
+async function brouterLine(stops, label, signal) {
   // Zwischenhalte als Wegpunkte; in kurze Stücke teilen, damit jede Anfrage schnell fertig ist
   // und bei Überlast nicht abgebrochen wird.
   const CHUNK = 6, line = [];
@@ -329,31 +371,36 @@ async function brouterLine(stops, label) {
   for (let s = 0, i = 1; s < stops.length - 1; s += CHUNK - 1, i++) {
     const part = stops.slice(s, s + CHUNK);
     setStatus(`${label}: Teilstück ${i}/${n} (${part[0].name} → ${part[part.length - 1].name}) …`);
-    const coords = await brouterRequest(part, label);
+    const coords = await brouterRequest(part, label, signal);
     line.push(...(line.length ? coords.slice(1) : coords));
   }
   return line;
 }
 
 async function buildTracks(legs) {
+  cancelRun();
+  const me = run = { ctrl: new AbortController() };
+  const signal = me.ctrl.signal;
   drawn.clearLayers(); $('exportBox').hidden = true;
   const useBR = $('geom').value === 'brouter';
-  const warn = [];
-  state.tracks = [];
+  const warn = [], tracks = [];
   for (let k = 0; k < legs.length; k++) {
     const leg = legs[k];
     let pts = null, src = '';
     if (useBR) {
-      try { pts = await brouterLine(leg.stops, `Abschnitt ${k + 1}/${legs.length} ${leg.name}`); src = 'BRouter'; }
-      catch (e) { warn.push(`${leg.name}: BRouter nicht erreichbar (${e.message.trim()}) – stattdessen Fahrplan-Geometrie verwendet.`); }
+      try { pts = await brouterLine(leg.stops, `Abschnitt ${k + 1}/${legs.length} ${leg.name}`, signal); src = 'BRouter'; }
+      catch (e) { if (e instanceof Cancelled) return; warn.push(`${leg.name}: BRouter nicht erreichbar (${e.message.trim()}) – stattdessen Fahrplan-Geometrie verwendet.`); }
       if (pts && leg.fallback) {
         const a = lengthKm(pts), b = lengthKm(leg.fallback);
         if (a > b * 1.35 + 5) warn.push(`${leg.name}: BRouter-Linie (${a.toFixed(0)} km) deutlich länger als Fahrplan-Geometrie (${b.toFixed(0)} km) – bitte auf der Karte prüfen.`);
       }
     }
     if (!pts) { pts = leg.fallback || leg.stops.map(s => [s.lat, s.lon]); src = leg.fallback ? 'Transitous' : 'Luftlinie'; }
-    state.tracks.push({ ...leg, pts, src, km: lengthKm(pts) });
+    tracks.push({ ...leg, pts, src, km: lengthKm(pts) });
   }
+  if (run !== me) return;   // inzwischen durch eine neuere Auswahl ersetzt
+  run = null;
+  state.tracks = tracks;
   draw();
   const total = state.tracks.reduce((a, t) => a + t.km, 0);
   $('summary').innerHTML = state.tracks.map(t => `${esc(t.name)}: ${t.km.toFixed(1)} km <span class="muted">(${t.src})</span>`).join('<br>') +
