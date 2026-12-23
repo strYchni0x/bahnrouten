@@ -6,4 +6,6 @@ Web-App: Start- und Zielbahnhof wählen, reale Zugverbindung aussuchen und den g
 - Gleisgenaue Linie: [BRouter](https://brouter.de) mit dem Profil `rail`, geroutet über alle Zwischenhalte
 - Karte: Leaflet, OpenStreetMap, OpenRailwayMap
 
+Routen lassen sich in einem **Warenkorb** sammeln (bleibt im Browser gespeichert) und gemeinsam als **ZIP** herunterladen – je Route eine Datei plus optional eine Sammeldatei mit allen Routen.
+
 Die App ist eine einzige statische Datei (`index.html`) und läuft über GitHub Pages.
