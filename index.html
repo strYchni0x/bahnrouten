@@ -300,14 +300,36 @@ $('manual').onclick = async () => {
 };
 
 /* ---------- Geometrie ---------- */
-async function brouterLine(stops) {
-  // Zwischenhalte als Wegpunkte; lange Fahrten in Stücke teilen (BRouter-Wegpunktlimit / Laufzeit).
-  const CHUNK = 25, line = [];
-  for (let s = 0; s < stops.length - 1; s += CHUNK - 1) {
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Eine BRouter-Anfrage mit Wiederholung: brouter.de bricht bei Überlast die älteste
+// laufende Anfrage ab ("operation killed by thread-priority-watchdog") – dann kurz warten und erneut versuchen.
+async function brouterRequest(part, label) {
+  const lonlats = part.map(p => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join('|');
+  const url = `${BROUTER}?lonlats=${lonlats}&profile=rail&alternativeidx=0&format=geojson`;
+  const waits = [2000, 5000, 10000, 20000];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const gj = await getJSON(url);
+      return gj.features[0].geometry.coordinates.map(c => [c[1], c[0]]);
+    } catch (e) {
+      const transient = /killed|HTTP 5\d\d|HTTP 429|Failed to fetch|NetworkError|timeout/i.test(e.message);
+      if (!transient || attempt >= waits.length) throw e;
+      setStatus(`${label}: BRouter ausgelastet, neuer Versuch in ${waits[attempt] / 1000} s (${attempt + 1}/${waits.length}) …`);
+      await sleep(waits[attempt]);
+    }
+  }
+}
+
+async function brouterLine(stops, label) {
+  // Zwischenhalte als Wegpunkte; in kurze Stücke teilen, damit jede Anfrage schnell fertig ist
+  // und bei Überlast nicht abgebrochen wird.
+  const CHUNK = 6, line = [];
+  const n = Math.ceil((stops.length - 1) / (CHUNK - 1));
+  for (let s = 0, i = 1; s < stops.length - 1; s += CHUNK - 1, i++) {
     const part = stops.slice(s, s + CHUNK);
-    const lonlats = part.map(p => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join('|');
-    const gj = await getJSON(`${BROUTER}?lonlats=${lonlats}&profile=rail&alternativeidx=0&format=geojson`);
-    const coords = gj.features[0].geometry.coordinates.map(c => [c[1], c[0]]);
+    setStatus(`${label}: Teilstück ${i}/${n} (${part[0].name} → ${part[part.length - 1].name}) …`);
+    const coords = await brouterRequest(part, label);
     line.push(...(line.length ? coords.slice(1) : coords));
   }
   return line;
@@ -320,11 +342,10 @@ async function buildTracks(legs) {
   state.tracks = [];
   for (let k = 0; k < legs.length; k++) {
     const leg = legs[k];
-    setStatus(`Berechne Linienverlauf ${k + 1}/${legs.length}: ${leg.name} …`);
     let pts = null, src = '';
     if (useBR) {
-      try { pts = await brouterLine(leg.stops); src = 'BRouter'; }
-      catch (e) { warn.push(`${leg.name}: BRouter-Fehler (${e.message}) – Fahrplan-Geometrie verwendet.`); }
+      try { pts = await brouterLine(leg.stops, `Abschnitt ${k + 1}/${legs.length} ${leg.name}`); src = 'BRouter'; }
+      catch (e) { warn.push(`${leg.name}: BRouter nicht erreichbar (${e.message.trim()}) – stattdessen Fahrplan-Geometrie verwendet.`); }
       if (pts && leg.fallback) {
         const a = lengthKm(pts), b = lengthKm(leg.fallback);
         if (a > b * 1.35 + 5) warn.push(`${leg.name}: BRouter-Linie (${a.toFixed(0)} km) deutlich länger als Fahrplan-Geometrie (${b.toFixed(0)} km) – bitte auf der Karte prüfen.`);
