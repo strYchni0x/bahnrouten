@@ -75,7 +75,6 @@
   </select>
 
   <label class="chk"><input type="checkbox" id="direct"> nur Direktverbindungen (ohne Umstieg)</label>
-  <label class="chk"><input type="checkbox" id="stops" checked> Bahnhöfe als Punkte mit exportieren</label>
   <label class="chk" title="Sucht das Gleis mit der Fahrplan-Gleisnummer in OpenStreetMap und legt den Wegpunkt genau darauf"><input type="checkbox" id="platforms" checked> gleisgenaue Halte (Gleisnummer aus dem Fahrplan)</label>
 
   <div class="btns">
@@ -91,6 +90,7 @@
     <div class="muted" id="summary"></div>
     <label for="fname">Dateiname</label>
     <input id="fname">
+    <label class="chk"><input type="checkbox" class="optStops"> Bahnhöfe zusätzlich als Punkte in die Datei schreiben</label>
     <div class="btns">
       <button id="gpx" type="button">GPX</button>
       <button id="kml" type="button">KML</button>
@@ -109,6 +109,7 @@
         <div><label for="cartName">ZIP-Name</label><input id="cartName" value="bahnrouten"></div>
       </div>
       <label class="chk"><input type="checkbox" id="cartCombined" checked> zusätzlich alle Routen in einer Sammeldatei</label>
+      <label class="chk"><input type="checkbox" class="optStops"> Bahnhöfe zusätzlich als Punkte in die Datei schreiben</label>
       <div class="btns">
         <button id="cartZip" type="button">ZIP herunterladen</button>
         <button id="cartShow" type="button" class="sec">Alle auf Karte</button>
@@ -557,8 +558,20 @@ const x = s => esc(s);
 const trackTitle = t => `${t.name}: ${t.from} – ${t.to}`;
 const trackDesc = t => (t.start ? new Date(t.start).toLocaleDateString('de-DE') + ' ' + hm(t.start) + ' – ' + hm(t.end) + ', ' : '') + t.km.toFixed(1) + ' km';
 
+// Bahnhöfe als Punkte: standardmäßig aus (in uMap sonst viele Punkte); Wahl wird gemerkt.
+const STOPS_KEY = 'bahnrouten-bahnhofspunkte';
+let withStops = localStorage.getItem(STOPS_KEY) === '1';
+document.querySelectorAll('.optStops').forEach(cb => {
+  cb.checked = withStops;
+  cb.addEventListener('change', () => {
+    withStops = cb.checked;
+    localStorage.setItem(STOPS_KEY, withStops ? '1' : '0');
+    document.querySelectorAll('.optStops').forEach(o => o.checked = withStops);
+  });
+});
+
 function stopPoints(tracks) {
-  if (!$('stops').checked) return [];
+  if (!withStops) return [];
   const seen = new Set(), out = [];
   tracks.forEach(t => t.stops.forEach(s => {
     const key = s.name + '|' + s.lat.toFixed(4);
