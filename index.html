@@ -191,6 +191,18 @@ function lengthKm(pts) {
 }
 
 /* ---------- Bahnhofssuche ---------- */
+// Nur Bahnhalte suchen – sonst verdrängen Bushaltestellen mit ähnlichem Namen den Bahnhof
+// aus den ersten Treffern (z. B. „Löhne (Westf)“ hinter „Lohne, …“ / „Löhne, Ort“).
+const isRailStop = it => (it.modes || []).some(m => RAIL_MODES.split(',').includes(m) || m === 'RAIL');
+async function findStations(q) {
+  const base = `${MOTIS}/api/v1/geocode?text=${encodeURIComponent(q)}&type=STOP&language=de`;
+  try {
+    const rail = await getJSON(`${base}&mode=${RAIL_MODES}&numResults=15`);
+    if (rail.length) return rail;
+  } catch (e) { /* Server kennt den Filter nicht – ungefiltert weiter */ }
+  const all = await getJSON(base);
+  return [...all.filter(isRailStop), ...all.filter(it => !isRailStop(it))];   // Bahnhalte nach vorn
+}
 function attachSuggest(input, onPick) {
   const box = input.parentElement;
   let list = null, timer = null, items = [], act = -1, seq = 0;
@@ -204,7 +216,7 @@ function attachSuggest(input, onPick) {
     timer = setTimeout(async () => {
       const my = ++seq;
       try {
-        const res = await getJSON(`${MOTIS}/api/v1/geocode?text=${encodeURIComponent(q)}&type=STOP&language=de`);
+        const res = await findStations(q);
         if (my !== seq) return;
         items = res.slice(0, 10);
         close();
@@ -213,7 +225,7 @@ function attachSuggest(input, onPick) {
         items.forEach((it, idx) => {
           const li = document.createElement('li');
           const area = (it.areas || []).find(a => a.matched === false && a.default)?.name || (it.areas || [])[0]?.name || '';
-          li.innerHTML = `${esc(it.name)} <small>${esc(area)}</small>`;
+          li.innerHTML = `${isRailStop(it) ? '🚆 ' : ''}${esc(it.name)} <small>${esc(area)}</small>`;
           li.addEventListener('mousedown', e => { e.preventDefault(); pick(items[idx]); });
           list.appendChild(li);
         });
