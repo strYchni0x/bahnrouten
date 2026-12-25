@@ -8,4 +8,6 @@ Web-App: Start- und Zielbahnhof wählen, reale Zugverbindung aussuchen und den g
 
 Routen lassen sich in einem **Warenkorb** sammeln (bleibt im Browser gespeichert) und gemeinsam als **ZIP** herunterladen – je Route eine Datei plus optional eine Sammeldatei mit allen Routen.
 
+Vorhandene GPX-Dateien lassen sich im Bereich **GPX-Datei bereinigen** von Bahnhofs-/Wegpunkten befreien (alle, nur Start/Ziel oder nur Zwischenhalte) – lokal im Browser, mehrere Dateien als ZIP.
+
 Die App ist eine einzige statische Datei (`index.html`) und läuft über GitHub Pages.

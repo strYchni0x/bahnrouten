@@ -118,6 +118,15 @@
     </div>
   </div>
 
+  <h2>GPX-Datei bereinigen</h2>
+  <div class="muted" style="font-size:13px">Bahnhofs- bzw. Wegpunkte aus vorhandenen GPX-Dateien entfernen, z.&nbsp;B. vor dem Import in uMap. Die Dateien werden nur in deinem Browser verarbeitet, nicht hochgeladen.</div>
+  <input type="file" id="cleanInput" accept=".gpx,application/gpx+xml" multiple style="margin-top:8px">
+  <label class="chk"><input type="radio" name="cleanMode" value="all" checked> alle Punkte entfernen</label>
+  <label class="chk"><input type="radio" name="cleanMode" value="ends"> nur Start- und Zielpunkte entfernen</label>
+  <label class="chk"><input type="radio" name="cleanMode" value="mids"> nur Zwischenhalte entfernen</label>
+  <div class="btns"><button id="cleanRun" type="button" disabled>Bereinigen &amp; herunterladen</button></div>
+  <div class="status" id="cleanInfo"></div>
+
   <details>
     <summary>Wie funktioniert das?</summary>
     <p><b>Fahrplan:</b> Die echten Zugverbindungen (welcher Zug, welche Zwischenhalte) kommen von <a href="https://transitous.org" target="_blank" rel="noopener">Transitous</a> (MOTIS, offene Fahrplandaten inkl. DB). Eine eigene DB-API ist nicht nötig – die frühere freie DB-Schnittstelle (db.transport.rest) ist ohnehin abgeschaltet.</p>
@@ -540,7 +549,7 @@ async function buildTracks(legs) {
 }
 
 function draw(tracks = state.tracks) {
-  drawn.clearLayers();
+  drawn.clearLayers(); cleanLayer.clearLayers();
   tracks.forEach((t, i) => {
     const color = t.color;
     L.polyline(t.pts, { color, weight: 5, opacity: .85 }).bindTooltip(`${t.name} · ${t.km.toFixed(1)} km`).addTo(drawn);
@@ -780,6 +789,75 @@ $('cartZip').onclick = async () => {
 };
 
 renderCart();
+
+/* ---------- Hochgeladene GPX-Dateien bereinigen (läuft komplett im Browser) ---------- */
+const GPX_NS = 'http://www.topografix.com/GPX/1/1';
+const cleanLayer = L.featureGroup().addTo(map);
+let cleanFiles = [];
+
+const byTag = (el, name) => [...el.getElementsByTagNameNS('*', name)];
+const ptOf = el => [parseFloat(el.getAttribute('lat')), parseFloat(el.getAttribute('lon'))];
+
+// Ordnet jeden Wegpunkt ein: Start/Ziel einer Fahrt oder Zwischenhalt.
+// Aufeinanderfolgende Strecken, bei denen eine dort beginnt, wo die vorige endet (< 1 km),
+// gelten als eine Fahrt mit Umstieg – der Umstiegsbahnhof ist dann Zwischenhalt.
+function classifyWaypoints(doc) {
+  const trks = byTag(doc, 'trk').concat(byTag(doc, 'rte')).map(t => {
+    const pts = byTag(t, 'trkpt').concat(byTag(t, 'rtept')).map(ptOf);
+    return pts.length ? [pts[0], pts[pts.length - 1]] : null;
+  }).filter(Boolean);
+  const ends = [];
+  trks.forEach(([a, b], i) => {
+    const prev = trks[i - 1], next = trks[i + 1];
+    if (!prev || distM(prev[1], a) > 1000) ends.push(a);
+    if (!next || distM(b, next[0]) > 1000) ends.push(b);
+  });
+  return byTag(doc, 'wpt').map(w => {
+    const p = ptOf(w);
+    return { el: w, isEnd: ends.some(e => distM(e, p) < 800) };
+  });
+}
+
+function cleanGpx(text, mode) {
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  if (doc.getElementsByTagName('parsererror').length || doc.documentElement.localName !== 'gpx') throw new Error('keine gültige GPX-Datei');
+  const wpts = classifyWaypoints(doc);
+  const drop = wpts.filter(w => mode === 'all' || (mode === 'ends' && w.isEnd) || (mode === 'mids' && !w.isEnd));
+  drop.forEach(w => {
+    const prev = w.el.previousSibling;
+    if (prev && prev.nodeType === 3 && !prev.textContent.trim()) prev.remove();   // Leerzeile mit entfernen
+    w.el.remove();
+  });
+  const lines = byTag(doc, 'trk').concat(byTag(doc, 'rte')).map(t => byTag(t, 'trkpt').concat(byTag(t, 'rtept')).map(ptOf));
+  let out = new XMLSerializer().serializeToString(doc);
+  out = out.startsWith('<?xml') ? out.replace(/^(<\?xml[^>]*\?>)\s*/, '$1\n') : '<?xml version="1.0" encoding="UTF-8"?>\n' + out;
+  return { text: out, removed: drop.length, kept: wpts.length - drop.length, tracks: lines.length, lines };
+}
+
+$('cleanInput').onchange = async () => {
+  cleanFiles = await Promise.all([...$('cleanInput').files].map(async f => ({ name: f.name, text: await f.text() })));
+  $('cleanRun').disabled = !cleanFiles.length;
+  $('cleanInfo').textContent = cleanFiles.length ? `${cleanFiles.length} Datei${cleanFiles.length > 1 ? 'en' : ''} ausgewählt.` : '';
+};
+
+$('cleanRun').onclick = async () => {
+  const mode = document.querySelector('input[name=cleanMode]:checked').value;
+  const results = [], info = [];
+  cleanLayer.clearLayers();
+  for (const f of cleanFiles) {
+    try {
+      const r = cleanGpx(f.text, mode);
+      results.push({ name: f.name.replace(/\.gpx$/i, '') + '_bereinigt.gpx', text: r.text });
+      info.push(`${f.name}: ${r.removed} Punkte entfernt, ${r.kept} behalten, ${r.tracks} Strecken unverändert`);
+      r.lines.forEach(l => l.length && L.polyline(l, { color: '#1f5fa8', weight: 4, opacity: .8 }).addTo(cleanLayer));
+    } catch (e) { info.push(`${f.name}: ${e.message}`); }
+  }
+  $('cleanInfo').textContent = info.join('\n');
+  if (cleanLayer.getLayers().length) map.fitBounds(cleanLayer.getBounds(), { padding: [30, 30] });
+  if (!results.length) return;
+  if (results.length === 1) downloadBlob(new Blob([results[0].text], { type: 'application/gpx+xml' }), results[0].name);
+  else downloadBlob(await makeZip(results), 'gpx_bereinigt.zip');
+};
 </script>
 </body>
 </html>
