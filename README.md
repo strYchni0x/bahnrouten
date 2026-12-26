@@ -11,3 +11,13 @@ Routen lassen sich in einem **Warenkorb** sammeln (bleibt im Browser gespeichert
 Vorhandene GPX-Dateien lassen sich im Bereich **GPX-Datei bereinigen** von Bahnhofs-/Wegpunkten befreien (alle, nur Start/Ziel oder nur Zwischenhalte) – lokal im Browser, mehrere Dateien als ZIP.
 
 Die App ist eine einzige statische Datei (`index.html`) und läuft über GitHub Pages.
+
+## Lizenz
+
+Copyright © 2026 strYchni0x
+
+Dieses Programm ist freie Software: Sie können es unter den Bedingungen der
+[GNU General Public License](LICENSE), Version 3 oder (nach Ihrer Wahl) jeder späteren
+Version, weitergeben und/oder ändern. Es wird ohne jede Gewährleistung bereitgestellt.
+
+Karten- und Gleisdaten © OpenStreetMap-Mitwirkende, [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
