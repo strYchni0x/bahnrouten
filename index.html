@@ -423,6 +423,7 @@ $('manual').onclick = async () => {
 let run = null;
 function cancelRun() { if (run) { run.ctrl.abort(); run = null; } }
 class Cancelled extends Error {}
+class NoTrack extends Error {}   // BRouter antwortet, findet aber keine Gleisverbindung (z. B. Fähre)
 const brCache = new Map();   // bereits berechnete Teilstücke nicht erneut anfragen
 
 function sleep(ms, signal) {
@@ -436,7 +437,11 @@ function sleep(ms, signal) {
 // laufende Anfrage ab ("operation killed by thread-priority-watchdog") – dann kurz warten und erneut versuchen.
 async function brouterRequest(part, label, signal) {
   const lonlats = part.map(p => p.snap || p).map(p => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join('|');
-  if (brCache.has(lonlats)) return brCache.get(lonlats);
+  if (brCache.has(lonlats)) {
+    const hit = brCache.get(lonlats);
+    if (!hit) throw new NoTrack();
+    return hit;
+  }
   const url = `${BROUTER}?lonlats=${lonlats}&profile=rail&alternativeidx=0&format=geojson`;
   const waits = [2000, 5000, 10000, 20000];
   for (let attempt = 0; ; attempt++) {
@@ -448,6 +453,7 @@ async function brouterRequest(part, label, signal) {
       return coords;
     } catch (e) {
       if (signal.aborted || e.name === 'AbortError') throw new Cancelled();
+      if (/HTTP 400/.test(e.message) && !/killed|timeout/i.test(e.message)) { brCache.set(lonlats, null); throw new NoTrack(); }
       const transient = /killed|HTTP 5\d\d|HTTP 429|Failed to fetch|NetworkError|timeout/i.test(e.message);
       if (!transient || attempt >= waits.length) throw e;
       setStatus(`${label}: BRouter ausgelastet, neuer Versuch in ${waits[attempt] / 1000} s (${attempt + 1}/${waits.length}) …`);
@@ -456,18 +462,53 @@ async function brouterRequest(part, label, signal) {
   }
 }
 
-async function brouterLine(stops, label, signal) {
+// Fahrplan-Geometrie zwischen zwei benachbarten Halten k und k+1; ohne brauchbare Geometrie Luftlinie.
+function fallbackSection(stops, k, fallback) {
+  const at = s => [s.lat, s.lon], direct = [at(stops[k]), at(stops[k + 1])];
+  if (!fallback || fallback.length < 2) return direct;
+  // Halte der Reihe nach auf die Linie legen, damit doppelt befahrene Stücke (Kopfbahnhöfe) richtig zugeordnet werden
+  let pos = { i: 0, p: fallback[0] }, from = null;
+  for (let n = 0; n <= k + 1; n++) {
+    const here = at(stops[n]), cand = [];
+    for (let i = pos.i; i < fallback.length - 1; i++) {
+      const q = nearestOnLine(here, [i === pos.i ? pos.p : fallback[i], fallback[i + 1]]);
+      cand.push({ i, p: q, d: distM(here, q) });
+    }
+    const min = cand.reduce((m, c) => Math.min(m, c.d), Infinity);
+    if (min > 2000) { if (n >= k) return direct; continue; }
+    const first = cand.findIndex(c => c.d <= min + 150);   // erstes Vorbeikommen, darin der nächste Punkt
+    pos = cand[first];
+    for (let c = first + 1; c < cand.length && cand[c].d <= pos.d; c++) pos = cand[c];
+    if (n === k) from = pos;
+  }
+  return [from.p, ...fallback.slice(from.i + 1, pos.i + 1), pos.p];
+}
+
+// Liefert { line, gaps }: gaps sind Halt-Paare ohne Gleisverbindung, dort steht die Fahrplan-Geometrie in der Linie.
+async function brouterLine(stops, label, signal, fallback) {
   // Zwischenhalte als Wegpunkte; in kurze Stücke teilen, damit jede Anfrage schnell fertig ist
   // und bei Überlast nicht abgebrochen wird.
-  const CHUNK = 6, line = [];
+  const CHUNK = 6, line = [], gaps = [];
   const n = Math.ceil((stops.length - 1) / (CHUNK - 1));
+  let joined = false;   // letzter Punkt stammt von BRouter – das nächste Stück beginnt mit demselben Punkt
+  const addRail = coords => { line.push(...(joined ? coords.slice(1) : coords)); joined = true; };
   for (let s = 0, i = 1; s < stops.length - 1; s += CHUNK - 1, i++) {
     const part = stops.slice(s, s + CHUNK);
     setStatus(`${label}: Teilstück ${i}/${n} (${part[0].name} → ${part[part.length - 1].name}) …`);
-    const coords = await brouterRequest(part, label, signal);
-    line.push(...(line.length ? coords.slice(1) : coords));
+    try { addRail(await brouterRequest(part, label, signal)); continue; }
+    catch (e) { if (!(e instanceof NoTrack)) throw e; }
+    // Irgendwo in diesem Teilstück fehlt die Verbindung: Halt für Halt routen und nur die Lücke ersetzen
+    for (let k = s; k < s + part.length - 1; k++) {
+      setStatus(`${label}: Teilstück ${i}/${n}, suche Lücke (${stops[k].name} → ${stops[k + 1].name}) …`);
+      try { addRail(await brouterRequest([stops[k], stops[k + 1]], label, signal)); }
+      catch (e) {
+        if (!(e instanceof NoTrack)) throw e;
+        line.push(...fallbackSection(stops, k, fallback)); joined = false;
+        gaps.push(`${stops[k].name} → ${stops[k + 1].name}`);
+      }
+    }
   }
-  return line;
+  return { line, gaps };
 }
 
 /* ---------- Gleisgenaue Halte über OpenStreetMap (Overpass) ---------- */
@@ -551,7 +592,12 @@ async function buildTracks(legs) {
       }
     }
     if (useBR) {
-      try { pts = await brouterLine(leg.stops, `Abschnitt ${k + 1}/${legs.length} ${leg.name}`, signal); src = 'BRouter'; }
+      try {
+        const { line, gaps } = await brouterLine(leg.stops, `Abschnitt ${k + 1}/${legs.length} ${leg.name}`, signal, leg.fallback);
+        const other = leg.fallback ? 'Transitous' : 'Luftlinie';
+        pts = line; src = !gaps.length ? 'BRouter' : gaps.length === leg.stops.length - 1 ? other : `BRouter + ${other}`;
+        if (gaps.length) warn.push(`${leg.name}: Keine Gleisverbindung gefunden (z. B. Fähre) – ${gaps.join(', ')}. Dort ${leg.fallback ? 'Fahrplan-Geometrie' : 'Luftlinie'} verwendet${gaps.length < leg.stops.length - 1 ? ', der Rest ist gleisgenau' : ''}.`);
+      }
       catch (e) { if (e instanceof Cancelled) return; warn.push(`${leg.name}: BRouter nicht erreichbar (${e.message.trim()}) – stattdessen Fahrplan-Geometrie verwendet.`); }
       if (pts && leg.fallback) {
         const a = lengthKm(pts), b = lengthKm(leg.fallback);
