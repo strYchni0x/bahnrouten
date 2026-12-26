@@ -542,7 +542,7 @@ async function buildTracks(legs) {
   $('summary').innerHTML = state.tracks.map(t => `${esc(t.name)}: ${t.km.toFixed(1)} km <span class="muted">(${t.src})</span>`).join('<br>') +
     `<br><b>Gesamt: ${total.toFixed(1)} km</b>`;
   const first = state.tracks[0], last = state.tracks[state.tracks.length - 1];
-  const day = first.start ? first.start.slice(0, 10) : $('date').value;
+  const day = first.start ? new Date(first.start).toLocaleDateString('sv-SE') : $('date').value;
   $('fname').value = `${day}_${slug(first.from)}_${slug(last.to)}`;
   $('exportBox').hidden = false;
   setStatus(warn.length ? warn.join('\n') : 'Fertig – Linie prüfen und exportieren.', warn.length > 0);
