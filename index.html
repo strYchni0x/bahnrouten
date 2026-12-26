@@ -9,49 +9,67 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0c0c0c">
 <title>Bahnrouten-Export (GPX / KML)</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
-  :root { --c:#b3123e; --bg:#f6f6f4; --line:#ddd; --muted:#666; }
+  :root { color-scheme:dark; --c:#22c55e; --c-dark:#16a34a; --c-soft:rgba(34,197,94,.15); --bg:#0c0c0c; --surface:#161616;
+    --card:#1c1c1c; --line:#2a2a2a; --field:#6b6b6b; --text:#f0f0f0; --muted:#9a9a9a; --err:#ff7b7b; }  /* Farben wie FullTXT */
   * { box-sizing: border-box; }
-  body { margin:0; font:15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color:#222; background:var(--bg); }
+  body { margin:0; font:15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--text); background:var(--bg); }
   .app { display:grid; grid-template-columns: 420px 1fr; height:100vh; }
-  aside { overflow-y:auto; padding:16px; background:#fff; border-right:1px solid var(--line); }
-  #map { height:100%; }
-  h1 { font-size:19px; margin:0 0 4px; }
+  aside { overflow-y:auto; padding:16px; background:var(--surface); border-right:1px solid var(--line); }
+  #map { height:100%; background:var(--bg); }
+  .tiles-dark { filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.9) saturate(.6); }  /* OSM-Kacheln abdunkeln */
+  a { color:var(--c); }
+  :focus-visible { outline:2px solid var(--c); outline-offset:1px; }
+  h1 { font-size:19px; margin:0 0 4px; color:var(--c); }
   .sub { color:var(--muted); font-size:13px; margin:0 0 14px; }
   label { display:block; font-size:13px; font-weight:600; margin:10px 0 3px; }
-  input, select { width:100%; padding:7px 9px; font:inherit; border:1px solid #bbb; border-radius:6px; background:#fff; }
+  input, select { width:100%; padding:7px 9px; font:inherit; border:1px solid var(--field); border-radius:6px; background:var(--card); color:var(--text); accent-color:var(--c); }
   .row { display:flex; gap:8px; } .row > * { flex:1; }
   .sug { position:relative; }
-  .sug ul { position:absolute; z-index:1000; left:0; right:0; top:100%; margin:2px 0 0; padding:0; list-style:none; background:#fff; border:1px solid #bbb; border-radius:6px; max-height:260px; overflow-y:auto; box-shadow:0 4px 14px rgba(0,0,0,.12); }
+  .sug ul { position:absolute; z-index:1000; left:0; right:0; top:100%; margin:2px 0 0; padding:0; list-style:none; background:var(--card); border:1px solid var(--field); border-radius:6px; max-height:260px; overflow-y:auto; box-shadow:0 4px 14px rgba(0,0,0,.6); }
   .sug li { padding:6px 9px; cursor:pointer; } .sug li small { color:var(--muted); }
-  .sug li:hover, .sug li.act { background:#f1e6ea; }
+  .sug li:hover, .sug li.act { background:var(--c-soft); }
   .vias .via { display:flex; gap:6px; margin-top:6px; } .vias .via .sug { flex:1; }
   .chk { display:flex; align-items:center; gap:6px; font-weight:400; margin-top:8px; } .chk input { width:auto; }
-  button { font:inherit; padding:8px 12px; border-radius:6px; border:1px solid var(--c); background:var(--c); color:#fff; cursor:pointer; }
-  button.sec { background:#fff; color:var(--c); }
+  button { font:inherit; padding:8px 12px; border-radius:6px; border:1px solid var(--c); background:var(--c); color:#000; font-weight:600; cursor:pointer; }
+  button:hover:not(:disabled) { background:var(--c-dark); }
+  button.sec { background:var(--card); color:var(--text); border-color:var(--field); }
+  button.sec:hover:not(:disabled) { background:var(--card); border-color:var(--c); }
   button.small { padding:4px 8px; font-size:13px; }
   button:disabled { opacity:.5; cursor:default; }
   .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
   .status { margin-top:12px; font-size:13px; color:var(--muted); min-height:1.2em; white-space:pre-line; }
-  .status.err { color:#b00020; }
-  .itin { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-top:8px; cursor:pointer; }
-  .itin.sel { border-color:var(--c); box-shadow:0 0 0 2px #f1c6d2; }
+  .status.err { color:var(--err); }
+  .itin { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-top:8px; cursor:pointer; }
+  .itin.sel { border-color:var(--c); box-shadow:0 0 0 2px var(--c-soft); }
   .itin .head { display:flex; justify-content:space-between; font-weight:600; }
   .leg { font-size:13px; margin-top:4px; display:flex; gap:6px; align-items:flex-start; }
   .leg input { width:auto; margin-top:3px; }
   .plat { display:none; margin:2px 0 4px 22px; font-size:12px; color:var(--muted); align-items:center; gap:4px; flex-wrap:wrap; }
   .itin.sel .plat { display:flex; }
   .plat input { width:44px; padding:2px 4px; font-size:12px; }
-  .badge { display:inline-block; padding:0 6px; border-radius:4px; color:#fff; font-size:12px; font-weight:600; background:#555; }
+  .badge { display:inline-block; padding:0 6px; border-radius:4px; color:#000; font-size:12px; font-weight:600; background:#aaa; }
   .muted { color:var(--muted); }
   h2 { font-size:15px; margin:18px 0 4px; border-top:1px solid var(--line); padding-top:12px; }
-  .cart-item { display:flex; gap:8px; align-items:flex-start; border:1px solid var(--line); border-radius:8px; padding:6px 8px; margin-top:6px; font-size:13px; }
+  .cart-item { display:flex; gap:8px; align-items:flex-start; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px 8px; margin-top:6px; font-size:13px; }
   .cart-item .info { flex:1; cursor:pointer; } .cart-item .info:hover b { text-decoration:underline; }
   .cart-item .dot { width:10px; height:10px; border-radius:50%; margin-top:4px; flex:none; }
-  #cartCount { display:inline-block; min-width:20px; padding:0 6px; border-radius:10px; background:var(--c); color:#fff; font-size:12px; text-align:center; }
-  details { margin-top:16px; font-size:13px; color:#444; } summary { cursor:pointer; font-weight:600; }
+  #cartCount { display:inline-block; min-width:20px; padding:0 6px; border-radius:10px; background:var(--c); color:#000; font-size:12px; font-weight:600; text-align:center; }
+  details { margin-top:16px; font-size:13px; color:var(--muted); } summary { cursor:pointer; font-weight:600; color:var(--text); }
+  /* Leaflet-Bedienelemente */
+  .leaflet-container .leaflet-control-attribution { background:rgba(12,12,12,.8); color:var(--muted); }
+  .leaflet-container .leaflet-control-attribution a { color:var(--c); }
+  .leaflet-bar a, .leaflet-bar a:hover, .leaflet-bar a.leaflet-disabled { background:var(--card); color:var(--text); border-bottom-color:var(--line); }
+  .leaflet-bar a:hover { color:var(--c); } .leaflet-bar a.leaflet-disabled { color:#666; }
+  .leaflet-control-layers, .leaflet-control-layers-expanded { background:var(--card); color:var(--text); }
+  .leaflet-control-layers-toggle { filter:invert(1); } .leaflet-control-layers-separator { border-top-color:var(--line); }
+  .leaflet-control-layers input { width:auto; }
+  .leaflet-tooltip { background:var(--card); color:var(--text); border-color:var(--field); }
+  .leaflet-tooltip-top::before { border-top-color:var(--field); } .leaflet-tooltip-bottom::before { border-bottom-color:var(--field); }
+  .leaflet-tooltip-left::before { border-left-color:var(--field); } .leaflet-tooltip-right::before { border-right-color:var(--field); }
   @media (max-width: 800px) { .app { grid-template-columns:1fr; grid-template-rows:auto 55vh; height:auto; } aside { border-right:0; } }
 </style>
 </head>
@@ -152,7 +170,10 @@ const MOTIS = 'https://api.transitous.org';
 const BROUTER = 'https://brouter.de/brouter';
 const OVERPASS = 'https://overpass-api.de/api/interpreter';
 const RAIL_MODES = 'RAIL,HIGHSPEED_RAIL,LONG_DISTANCE,NIGHT_RAIL,REGIONAL_FAST_RAIL,REGIONAL_RAIL,SUBURBAN';
-const COLORS = ['#b3123e', '#1f5fa8', '#2a8a3e', '#c26a00', '#6b3fa0', '#0a8a8a'];
+const COLORS = ['#b3123e', '#1f5fa8', '#2a8a3e', '#c26a00', '#6b3fa0', '#0a8a8a'];   // Farben in den Exportdateien
+// Hellere Entsprechungen nur für die Anzeige auf dunklem Grund – Export und Warenkorb behalten COLORS.
+const SHOW = { '#b3123e': '#ff5c8a', '#1f5fa8': '#5aa9ff', '#2a8a3e': '#4ade80', '#c26a00': '#ffa53d', '#6b3fa0': '#c4a1ff', '#0a8a8a': '#2dd4bf' };
+const showColor = c => SHOW[c] || c;
 
 const $ = id => document.getElementById(id);
 const state = { from: null, to: null, vias: [], itineraries: [], selected: null, tracks: [], platformEdit: {} };
@@ -160,7 +181,7 @@ const state = { from: null, to: null, vias: [], itineraries: [], selected: null,
 /* ---------- Karte ---------- */
 const map = L.map('map').setView([51.2, 10.4], 6);
 const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 19, attribution: '&copy; OpenStreetMap-Mitwirkende' }).addTo(map);
+  maxZoom: 19, className: 'tiles-dark', attribution: '&copy; OpenStreetMap-Mitwirkende' }).addTo(map);
 const orm = L.tileLayer('https://{s}.tiles.openrailwaymap.org/standard/{z}/{x}/{y}.png', {
   maxZoom: 19, subdomains: 'abc', opacity: .7, attribution: 'OpenRailwayMap' });
 L.control.layers({ 'OpenStreetMap': osm }, { 'OpenRailwayMap (Gleise)': orm }).addTo(map);
@@ -324,7 +345,7 @@ function renderItineraries() {
     const gl = t => t ? ` <span class="muted">Gl.&nbsp;${esc(t)}</span>` : '';
     div.innerHTML = `<div class="head"><span>${hm(it.startTime)} → ${hm(it.endTime)}</span><span class="muted">${dur(it.duration)} · ${rides.length - 1} Umst.</span></div>` +
       rides.map((l, j) => `<label class="leg"><input type="checkbox" data-leg="${j}" disabled>
-        <span><span class="badge" style="background:${COLORS[j % COLORS.length]}">${esc(legName(l))}</span>
+        <span><span class="badge" style="background:${showColor(COLORS[j % COLORS.length])}">${esc(legName(l))}</span>
         ${esc(l.from.name)} ${hm(l.startTime)}${gl(platformOf(l.from))} → ${esc(l.to.name)} ${hm(l.endTime)}${gl(platformOf(l.to))}
         <span class="muted">(${(l.intermediateStops || []).length} Zwischenhalte)</span></span></label>
         <div class="plat">Gleis ab <input data-plat="${j}-from" value="${esc(platformOf(l.from))}" placeholder="?">
@@ -557,7 +578,7 @@ async function buildTracks(legs) {
 function draw(tracks = state.tracks) {
   drawn.clearLayers(); cleanLayer.clearLayers();
   tracks.forEach((t, i) => {
-    const color = t.color;
+    const color = showColor(t.color);
     L.polyline(t.pts, { color, weight: 5, opacity: .85 }).bindTooltip(`${t.name} · ${t.km.toFixed(1)} km`).addTo(drawn);
     t.stops.forEach((s, j) => {
       const end = j === 0 || j === t.stops.length - 1;
@@ -746,7 +767,7 @@ function renderCart() {
     const km = item.tracks.reduce((a, t) => a + t.km, 0);
     const div = document.createElement('div');
     div.className = 'cart-item';
-    div.innerHTML = `<span class="dot" style="background:${item.tracks[0].color}"></span>
+    div.innerHTML = `<span class="dot" style="background:${esc(showColor(item.tracks[0].color))}"></span>
       <span class="info" title="Auf der Karte anzeigen"><b>${esc(item.title)}</b><br>
       <span class="muted">${esc(item.tracks.map(t => t.name).join(' + '))} · ${km.toFixed(1)} km</span></span>
       <button class="sec small" type="button" title="Aus dem Warenkorb entfernen">✕</button>`;
@@ -855,7 +876,7 @@ $('cleanRun').onclick = async () => {
       const r = cleanGpx(f.text, mode);
       results.push({ name: f.name.replace(/\.gpx$/i, '') + '_bereinigt.gpx', text: r.text });
       info.push(`${f.name}: ${r.removed} Punkte entfernt, ${r.kept} behalten, ${r.tracks} Strecken unverändert`);
-      r.lines.forEach(l => l.length && L.polyline(l, { color: '#1f5fa8', weight: 4, opacity: .8 }).addTo(cleanLayer));
+      r.lines.forEach(l => l.length && L.polyline(l, { color: showColor('#1f5fa8'), weight: 4, opacity: .8 }).addTo(cleanLayer));
     } catch (e) { info.push(`${f.name}: ${e.message}`); }
   }
   $('cleanInfo').textContent = info.join('\n');
